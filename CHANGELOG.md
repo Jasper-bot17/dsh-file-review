@@ -2,7 +2,7 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [0.3.0] - 未发布
+## [0.3.0] - 2026-11-28
 
 在 v0.2.0 基线上解决两件影响体感的事：页图放大后糊、视频/音频没法看。
 
