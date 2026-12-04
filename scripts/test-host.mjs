@@ -293,6 +293,13 @@ async function main() {
   writeFileSync(join(workspace, 'movie.mov'), ftyp('qt  ', ['qt  ']));
   writeFileSync(join(workspace, 'hevc.mp4'), ftyp('isom', ['isom', 'hvc1']));
   writeFileSync(join(workspace, 'blob.xyz'), Buffer.from('unsupported'));
+  const markdownFixtureSeed = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  writeFileSync(join(workspace, 'book.epub'), Buffer.from(`epub fixture ${markdownFixtureSeed}`));
+  writeFileSync(join(workspace, 'long.epub'), Buffer.from(`long epub fixture ${markdownFixtureSeed}`));
+  // 11 MB：超过 10 MB 输入上限，应在转换前返回 413（不再撞超时/转换器失败）
+  writeFileSync(join(workspace, 'huge.epub'), Buffer.alloc(11 * 1024 * 1024, 0x61));
+  // .msg 无实测样本，0.4.0 不收，应继续 415
+  writeFileSync(join(workspace, 'mail.msg'), Buffer.from('unsupported msg'));
 
   let handler = null;
   const workspaceRoot = parse(workspace).root;
@@ -348,6 +355,21 @@ async function main() {
       };
     },
   };
+  const markdownCalls = [];
+  let markdownMode = 'ok';
+  const markdownConverter = {
+    async available() {
+      if (markdownMode === 'missing') return { available: false, reason: '测试用 MarkItDown 未安装' };
+      return { available: true, tool: 'markitdown-test' };
+    },
+    async convert(input) {
+      markdownCalls.push({ ...input });
+      const lines = input.absolutePath.endsWith('long.epub')
+        ? Array.from({ length: 6000 }, (_, index) => `第${index + 1}行`)
+        : ['# 测试文档', '', '- 条目一', '- 条目二', '', '目标数字：42'];
+      return { markdown: lines.join('\n'), truncated: false, lines: lines.length, tookMs: 12, tool: 'markitdown-test' };
+    },
+  };
   const ctx = {
     effect(fn) {
       const result = fn();
@@ -371,6 +393,7 @@ async function main() {
       if (serviceName === 'previewRenderer') return previewRenderer;
       if (serviceName === 'documentConverter') return documentConverter;
       if (serviceName === 'textLayerExtractor') return textLayerExtractor;
+      if (serviceName === 'markdownConverter') return markdownConverter;
       return undefined;
     },
     webRuntime: { trustedHosts: [] },
@@ -1005,6 +1028,120 @@ async function main() {
     !treeNames.includes('stale.md.bak') && !treeNames.includes('.dsh-file-review'),
     JSON.stringify(treeNames),
   );
+
+  // 9d. 文本视图（MarkItDown 注入）：预览元数据、/markdown、缓存、截断、降级
+  const epubPreview = await call(handler, 'GET', '/preview?sessionId=s1&path=book.epub');
+  assert(
+    'epub /preview 返回 markdown 预览且带 textView',
+    epubPreview.status === 200 &&
+      epubPreview.json?.preview?.kind === 'markdown' &&
+      epubPreview.json?.preview?.textView?.available === true &&
+      epubPreview.json?.preview?.textView?.tool === 'markitdown-test',
+    `status=${epubPreview.status} body=${JSON.stringify(epubPreview.json)}`,
+  );
+  const docxPreview = await call(handler, 'GET', '/preview?sessionId=s1&path=report.docx');
+  assert(
+    'pages 预览带 textView.available',
+    docxPreview.status === 200 && docxPreview.json?.preview?.kind === 'pages' && docxPreview.json?.preview?.textView?.available === true,
+    JSON.stringify(docxPreview.json?.preview),
+  );
+
+  const pdfTextOff = await call(handler, 'GET', '/preview?sessionId=s1&path=valid.pdf');
+  assert(
+    'PDF /preview 不提供文本视图且带原因',
+    pdfTextOff.status === 200 &&
+      pdfTextOff.json?.preview?.kind === 'pages' &&
+      pdfTextOff.json?.preview?.textView?.available === false &&
+      typeof pdfTextOff.json?.preview?.textView?.reason === 'string' &&
+      pdfTextOff.json.preview.textView.reason.length > 0,
+    JSON.stringify(pdfTextOff.json?.preview?.textView),
+  );
+  const pdfMarkdownRejected = await call(handler, 'GET', '/markdown?sessionId=s1&path=valid.pdf');
+  assert(
+    'PDF /markdown 直接 400 NOT_MARKDOWN',
+    pdfMarkdownRejected.status === 400 && pdfMarkdownRejected.json?.error?.code === 'NOT_MARKDOWN',
+    JSON.stringify(pdfMarkdownRejected.json),
+  );
+  const hugeMarkdownRejected = await call(handler, 'GET', '/markdown?sessionId=s1&path=huge.epub');
+  assert(
+    '超过 10 MB 输入返回 413 MARKITDOWN_TOO_LARGE',
+    hugeMarkdownRejected.status === 413 && hugeMarkdownRejected.json?.error?.code === 'MARKITDOWN_TOO_LARGE',
+    JSON.stringify(hugeMarkdownRejected.json),
+  );
+  const msgPreviewRejected = await call(handler, 'GET', '/preview?sessionId=s1&path=mail.msg');
+  assert(
+    '.msg 仍返回 415 UNSUPPORTED_PREVIEW',
+    msgPreviewRejected.status === 415 && msgPreviewRejected.json?.error?.code === 'UNSUPPORTED_PREVIEW',
+    JSON.stringify(msgPreviewRejected.json),
+  );
+
+  const mdFirst = await call(handler, 'GET', '/markdown?sessionId=s1&path=book.epub');
+  assert(
+    'GET /markdown 返回文本且字段齐全',
+    mdFirst.status === 200 &&
+      mdFirst.json?.markdown?.kind === 'markdown' &&
+      mdFirst.json?.markdown?.markdown?.includes('目标数字：42') &&
+      mdFirst.json?.markdown?.source === 'injected' &&
+      mdFirst.json?.markdown?.lines === 6 &&
+      mdFirst.json?.markdown?.truncated === false &&
+      typeof mdFirst.json?.markdown?.tool === 'string' &&
+      Number.isFinite(mdFirst.json?.markdown?.tookMs),
+    JSON.stringify(mdFirst.json?.markdown),
+  );
+  assert(
+    '注入转换器收到绝对路径/sha256/扩展名',
+    markdownCalls.length === 1 &&
+      /^[0-9a-f]{64}$/.test(markdownCalls[0]?.sha256 ?? '') &&
+      markdownCalls[0]?.ext === '.epub' &&
+      markdownCalls[0]?.absolutePath?.endsWith('book.epub'),
+    JSON.stringify(markdownCalls[0]),
+  );
+  const mdSecond = await call(handler, 'GET', '/markdown?sessionId=s1&path=book.epub');
+  assert(
+    'GET /markdown 同 sha256 命中缓存且不重复转换',
+    mdSecond.status === 200 && mdSecond.json?.markdown?.source === 'cache' && markdownCalls.length === 1 && mdSecond.json?.markdown?.markdown === mdFirst.json?.markdown?.markdown,
+    `source=${mdSecond.json?.markdown?.source} calls=${markdownCalls.length}`,
+  );
+  const mdLong = await call(handler, 'GET', '/markdown?sessionId=s1&path=long.epub');
+  assert(
+    'GET /markdown 超 5000 行按行截断',
+    mdLong.status === 200 && mdLong.json?.markdown?.truncated === true && mdLong.json?.markdown?.lines === 5000 && !mdLong.json.markdown.markdown.includes('第5001行'),
+    `status=${mdLong.status} lines=${mdLong.json?.markdown?.lines}`,
+  );
+  const mdNotMarkdown = await call(handler, 'GET', '/markdown?sessionId=s1&path=notes.md');
+  assert(
+    '非文本视图格式返回 400 NOT_MARKDOWN',
+    mdNotMarkdown.status === 400 && mdNotMarkdown.json?.error?.code === 'NOT_MARKDOWN',
+    JSON.stringify(mdNotMarkdown.json),
+  );
+  const mdEscape = await call(handler, 'GET', '/markdown?sessionId=s1&path=../outside.epub');
+  assert('GET /markdown 路径越界被拒', mdEscape.status === 400 || mdEscape.status === 403, `status=${mdEscape.status}`);
+  markdownMode = 'missing';
+  const epubDegraded = await call(handler, 'GET', '/preview?sessionId=s1&path=book.epub');
+  assert(
+    '转换器不可用时 /preview 仍 200 且 textView.available=false 带原因',
+    epubDegraded.status === 200 &&
+      epubDegraded.json?.preview?.textView?.available === false &&
+      typeof epubDegraded.json?.preview?.textView?.reason === 'string' &&
+      epubDegraded.json.preview.textView.reason.length > 0,
+    JSON.stringify(epubDegraded.json?.preview?.textView),
+  );
+  markdownMode = 'ok';
+
+  const textViewAnnotation = { ...annotation, id: 'tv1', view: 'text', quote: '- 条目一', text: '改成「条目 1」' };
+  const textViewSaved = await call(handler, 'PUT', '/annotations', {
+    sessionId: 's1',
+    path: 'book.epub',
+    annotations: [textViewAnnotation],
+    deleted: [],
+  });
+  const textViewRead = await call(handler, 'GET', '/annotations?sessionId=s1&path=book.epub');
+  assert(
+    '文本视图批注 view=text 透传',
+    textViewSaved.status === 200 && textViewRead.status === 200 && textViewRead.json?.annotations?.[0]?.view === 'text',
+    JSON.stringify(textViewRead.json),
+  );
+  await call(handler, 'PUT', '/annotations', { sessionId: 's1', path: 'book.epub', annotations: [], deleted: ['tv1'] });
 
   // 10. 未知路由 / 缺会话
   const unknown = await call(handler, 'GET', '/nope');

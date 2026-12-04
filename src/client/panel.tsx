@@ -3,6 +3,7 @@ import type { CSSProperties, JSX, MouseEvent as ReactMouseEvent } from 'react';
 import {
   exportAnnotations,
   formatBytes,
+  getMarkdown,
   getPreview,
   getSheet,
   getTextLayer,
@@ -17,6 +18,7 @@ import {
   sendAnnotations,
   statFile,
   type FileMeta,
+  type MarkdownPayload,
   type PreviewInfo,
   type PreviewPage,
   type SheetCell,
@@ -61,9 +63,12 @@ interface ComposerState {
   page?: number;
   /** 页标签（卡片展示用） */
   pageLabel?: string;
+  /** 文本视图批注：行号是转换后 Markdown 的行 */
+  view?: 'text';
 }
 
 const GEOM_KEY = 'dsh-file-review:geometry';
+const MD_FIRST_SCREEN_LINES = 1000;
 const MIN_W = 720;
 const MIN_H = 420;
 const POLL_MS = 4000;
@@ -108,6 +113,11 @@ function splitUiError(value: string | null): { code: string; message: string; ti
     NO_PAGE: '这一页不存在',
     NOT_SHEET: '不是可解析的表格',
     NO_SHEET: '没有这个工作表',
+    MARKITDOWN_MISSING: '文本视图暂不可用',
+    MARKITDOWN_TOO_LARGE: '文件太大，未生成文本视图',
+    MARKITDOWN_TIMEOUT: '文本转换超时',
+    MARKITDOWN_FAILED: '文本转换失败',
+    MARKITDOWN_BAD_OUTPUT: '这个文件没有可提取的文字',
   };
   const hintMap: Record<string, string> = {
     ERR_ENCRYPTED_FILE: '请先用 Office / PDF 工具解除密码，再回来预览。',
@@ -123,6 +133,11 @@ function splitUiError(value: string | null): { code: string; message: string; ti
     CONVERT_FAILED: '文件可能已损坏，或格式不受支持；可以点重试。',
     UNSAFE_XML: '文件里有外部实体/DOCTYPE，出于安全考虑不解析。',
     BAD_XML_ENTITY: '文件里有超出 Unicode 范围的字符实体；可能不是真正的 Office 文件。',
+    MARKITDOWN_MISSING: '没检测到 MarkItDown。安装后重试：pip install markitdown，或设置 DSH_FILE_REVIEW_MARKITDOWN 指向可执行文件；页面视图、批注、导出都不受影响。',
+    MARKITDOWN_TOO_LARGE: '超过 10MB 的文件不生成文本视图；页面视图仍可用。',
+    MARKITDOWN_TIMEOUT: '转换时间过长，已停止；可以点重试，或换一个文件。',
+    MARKITDOWN_FAILED: '文本转换失败；可以点重试，或先用页面视图查看。',
+    MARKITDOWN_BAD_OUTPUT: '可能是扫描件（没有文字层），只能用页面视图查看。',
   };
   return {
     code,
@@ -181,6 +196,44 @@ function decorateLines(content: string): Array<{ text: string; cls: string }> {
   return result;
 }
 
+/**
+ * 文本视图：把 MarkItDown 的 Markdown 拆成逐行视图。
+ * 行号按转换后的 Markdown 源行（与 Host 的 lines 口径一致），每行都带 data-line 便于批注。
+ */
+interface MarkdownLineView {
+  kind: 'h1' | 'h2' | 'h3' | 'p' | 'li' | 'quote' | 'code' | 'table' | 'hr' | 'blank';
+  text: string;
+  cells?: string[];
+}
+
+function renderMarkdownLines(markdown: string, limit: number): MarkdownLineView[] {
+  const raw = markdown.split('\n').slice(0, Math.max(0, limit));
+  let inFence = false;
+  return raw.map((text) => {
+    const trimmed = text.trim();
+    if (/^(```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      return { kind: 'code', text };
+    }
+    if (inFence) return { kind: 'code', text };
+    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (heading) {
+      const level = (heading[1] ?? '#').length;
+      return { kind: level === 1 ? 'h1' : level === 2 ? 'h2' : 'h3', text: heading[2] ?? '' };
+    }
+    if (/^([-*+]|\d+[.)])\s+/.test(trimmed)) return { kind: 'li', text };
+    if (/^>\s?/.test(trimmed)) return { kind: 'quote', text: trimmed.replace(/^>\s?/, '') };
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) return { kind: 'hr', text: '' };
+    if (trimmed.startsWith('|')) {
+      const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+      if (cells.every((cell) => /^:?-{2,}:?$/.test(cell))) return { kind: 'table', text: '', cells: [] };
+      return { kind: 'table', text: trimmed, cells };
+    }
+    if (!trimmed) return { kind: 'blank', text: '' };
+    return { kind: 'p', text };
+  });
+}
+
 function lineNumberOf(node: Node | null): number | null {
   if (!node) return null;
   const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
@@ -215,7 +268,13 @@ function annotationKindLabel(annotation: Annotation): string {
     return '区域';
   }
   if (annotation.page !== undefined) return `第${annotation.page}页 · 选中文字`;
-  return `L${annotation.from}${annotation.from === annotation.to ? '' : `-${annotation.to}`}`;
+  const range = `L${annotation.from}${annotation.from === annotation.to ? '' : `-${annotation.to}`}`;
+  return annotation.view === 'text' ? '文本视图' : range;
+}
+
+/** 文本视图卡片的区间标签：首行 chip 用，footer 已只写类型 */
+function textAnnotationRange(annotation: Annotation): string {
+  return `L${annotation.from}-${annotation.to}`;
 }
 
 /** 媒体时间码：00:42 / 1:02:03 */
@@ -278,6 +337,15 @@ export function FileReviewPanel(): JSX.Element | null {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewCancelled, setPreviewCancelled] = useState(false);
+  const [textView, setTextView] = useState<'page' | 'text'>('page');
+  const [markdown, setMarkdown] = useState<MarkdownPayload | null>(null);
+  const [markdownLoading, setMarkdownLoading] = useState(false);
+  const [markdownError, setMarkdownError] = useState<string | null>(null);
+  const [markdownCancelled, setMarkdownCancelled] = useState(false);
+  const [markdownShownAll, setMarkdownShownAll] = useState(false);
+  const [markdownLine, setMarkdownLine] = useState<number | null>(null);
+  const markdownToken = useRef(0);
+  const markdownAbort = useRef<AbortController | null>(null);
   /** 浏览器解不了这个音视频编码时给一句人话，而不是黑屏 */
   const [mediaError, setMediaError] = useState(false);
   /** 当前播放位置（秒），用于时间码批注 */
@@ -432,6 +500,31 @@ export function FileReviewPanel(): JSX.Element | null {
     [dirs, loadDirs],
   );
 
+  const loadMarkdown = useCallback(
+    async (meta: FileMeta) => {
+      const token = ++markdownToken.current;
+      markdownAbort.current?.abort();
+      const controller = new AbortController();
+      markdownAbort.current = controller;
+      setMarkdown(null);
+      setMarkdownError(null);
+      setMarkdownCancelled(false);
+      setMarkdownShownAll(false);
+      setMarkdownLoading(true);
+      try {
+        const payload = await getMarkdown(sessionId, meta.path, controller.signal);
+        if (token !== markdownToken.current) return;
+        setMarkdown(payload);
+      } catch (error) {
+        if (token !== markdownToken.current || isAbortError(error)) return;
+        setMarkdownError(formatUiError(error));
+      } finally {
+        if (token === markdownToken.current) setMarkdownLoading(false);
+      }
+    },
+    [sessionId],
+  );
+
   const loadPreview = useCallback(
     async (meta: FileMeta) => {
       const token = ++previewToken.current;
@@ -453,6 +546,12 @@ export function FileReviewPanel(): JSX.Element | null {
       setSheetWindow({ start: 0, end: SHEET_VIEWPORT_ROWS });
       setPageIndex(1);
       setZoom(1);
+      setTextView('page');
+      setMarkdown(null);
+      setMarkdownError(null);
+      setMarkdownShownAll(false);
+      setMarkdownLine(null);
+      setMarkdownLoading(false);
       if (meta.previewKind === 'text') {
         setPreviewLoading(false);
         return;
@@ -469,6 +568,10 @@ export function FileReviewPanel(): JSX.Element | null {
         setPreview(info);
         setPageIndex(info.pages?.[0]?.index ?? 1);
         if (info.kind === 'sheet') setSheetIndex(info.active ?? 0);
+        if (info.kind === 'markdown') {
+          setTextView('text');
+          void loadMarkdown(meta);
+        }
       } catch (error) {
         if (token !== previewToken.current || isAbortError(error)) return;
         setPreviewError(formatUiError(error));
@@ -476,7 +579,7 @@ export function FileReviewPanel(): JSX.Element | null {
         if (token === previewToken.current) setPreviewLoading(false);
       }
     },
-    [sessionId],
+    [loadMarkdown, sessionId],
   );
 
   const loadTextLayer = useCallback(
@@ -744,11 +847,30 @@ export function FileReviewPanel(): JSX.Element | null {
   const markedLines = useMemo(() => {
     const lines = new Set<number>();
     for (const annotation of openAnnotations) {
-      if (annotation.block || annotation.page !== undefined) continue;
+      if (annotation.block || annotation.page !== undefined || annotation.view === 'text') continue;
       for (let line = annotation.from; line <= annotation.to; line += 1) lines.add(line);
     }
     return lines;
   }, [openAnnotations]);
+  const markedMarkdownLines = useMemo(() => {
+    const lines = new Set<number>();
+    for (const annotation of openAnnotations) {
+      if (annotation.view !== 'text') continue;
+      for (let line = annotation.from; line <= annotation.to; line += 1) lines.add(line);
+    }
+    return lines;
+  }, [openAnnotations]);
+  const markdownLineViews = useMemo(
+    () => (markdown ? renderMarkdownLines(markdown.markdown, markdownShownAll ? markdown.lines : MD_FIRST_SCREEN_LINES) : []),
+    [markdown, markdownShownAll],
+  );
+  // PDF 只提供页面视图：MarkItDown 提取的 PDF 文本断行/空格不可靠，按行号批注会误导 AI。
+  const isPdfFile = Boolean(file && file.name.toLowerCase().endsWith('.pdf'));
+  const textViewEnabled = Boolean(
+    file && !isPdfFile && (file.previewKind === 'pages' || file.previewKind === 'markdown'),
+  );
+  const textMode = textViewEnabled && textView === 'text';
+  const textViewAvailable = preview?.textView?.available !== false;
   const decorated = useMemo(() => (file ? decorateLines(file.content) : []), [file]);
   const version = file ? versions[file.path] ?? 1 : 1;
   const previewPages = preview?.pages ?? [];
@@ -920,6 +1042,7 @@ export function FileReviewPanel(): JSX.Element | null {
 
   // 错误卡统一走 splitUiError：一句人话 + 细节可折叠，标题/提示不再写死
   const previewUiError = useMemo(() => (previewError ? splitUiError(previewError) : null), [previewError]);
+  const markdownUiError = useMemo(() => (markdownError ? splitUiError(markdownError) : null), [markdownError]);
   const sheetUiError = useMemo(() => (sheetError ? splitUiError(sheetError) : null), [sheetError]);
 
   // 冻结行的 sticky top：用行高前缀和，和虚拟滚动的占位高度同一套数
@@ -1076,7 +1199,24 @@ export function FileReviewPanel(): JSX.Element | null {
     if (!root) return;
 
     let next: ComposerState | null = null;
-    if (file.text) {
+    if (textMode) {
+      const startElement = elementOf(range.startContainer);
+      const endElement = elementOf(range.endContainer) ?? startElement;
+      if (!startElement?.closest('.dsh-fr-md')) return;
+      const startLine = startElement.closest('[data-line]');
+      if (!startLine) return;
+      const from = Number(startLine.getAttribute('data-line'));
+      const to = Number(endElement?.closest('[data-line]')?.getAttribute('data-line') ?? from);
+      if (!Number.isFinite(from) || !Number.isFinite(to)) return;
+      next = {
+        x: 0,
+        y: 0,
+        from: Math.min(from, to),
+        to: Math.max(from, to),
+        quote: trimQuote(text),
+        view: 'text',
+      };
+    } else if (file.text) {
       const from = lineNumberOf(range.startContainer);
       const to = lineNumberOf(range.endContainer);
       if (!from || !to) return;
@@ -1139,7 +1279,7 @@ export function FileReviewPanel(): JSX.Element | null {
     });
     setComposerText('');
     selection.removeAllRanges();
-  }, [currentPage, file, mode, preview?.kind, sheet]);
+  }, [currentPage, file, mode, preview?.kind, sheet, textMode]);
 
   const addAnnotation = useCallback(() => {
     if (!file || !composer) return;
@@ -1160,6 +1300,7 @@ export function FileReviewPanel(): JSX.Element | null {
       createdAt: Date.now(),
       ...(composer.block ? { block: composer.block } : {}),
       ...(composer.page !== undefined ? { page: composer.page } : {}),
+      ...(composer.view ? { view: composer.view } : {}),
     };
     setAnnotations((previous) => [...previous, annotation]);
     setComposer(null);
@@ -1205,6 +1346,12 @@ export function FileReviewPanel(): JSX.Element | null {
   }, [busy, draft, file, sessionId, showToast, versions]);
 
   const jumpTo = useCallback((annotation: Annotation) => {
+    if (annotation.view === 'text') {
+      if (file && !markdown && !markdownLoading) void loadMarkdown(file);
+      setTextView('text');
+      setMarkdownLine(annotation.from);
+      return;
+    }
     if (annotation.block) {
       if (preview?.kind === 'media' && typeof annotation.block.at === 'number') {
         const media = mediaRef.current;
@@ -1240,7 +1387,14 @@ export function FileReviewPanel(): JSX.Element | null {
     }
     const target = contentRef.current?.querySelector(`[data-line="${annotation.from}"]`);
     target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
-  }, [preview?.kind]);
+  }, [file, loadMarkdown, markdown, markdownLoading, preview?.kind]);
+
+  // 文本视图定位：等 Markdown 渲染完再滚动到目标行
+  useEffect(() => {
+    if (!textMode || markdownLine === null) return;
+    const target = contentRef.current?.querySelector(`.dsh-fr-md [data-line="${markdownLine}"]`);
+    target?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }, [markdownLine, markdown, textMode]);
 
   const resolveAnnotation = useCallback((id: string) => {
     setAnnotations((previous) => previous.map((annotation) => (annotation.id === id ? { ...annotation, status: 'resolved' as const } : annotation)));
@@ -1552,6 +1706,39 @@ export function FileReviewPanel(): JSX.Element | null {
 
           {file && file.previewKind !== 'text' ? (
             <div className="dsh-fr-previewbar">
+              {textViewEnabled ? (
+                <span className="dsh-fr-viewtabs" role="tablist" aria-label="预览视图">
+                  {file.previewKind === 'pages' ? (
+                    <button
+                      className={`dsh-fr-viewtab${textView === 'page' ? ' dsh-fr-viewtab-active' : ''}`}
+                      role="tab"
+                      aria-selected={textView === 'page'}
+                      onClick={() => setTextView('page')}
+                    >
+                      页面
+                    </button>
+                  ) : null}
+                  <button
+                    className={`dsh-fr-viewtab${textView === 'text' ? ' dsh-fr-viewtab-active' : ''}`}
+                    role="tab"
+                    aria-selected={textView === 'text'}
+                    disabled={file.previewKind === 'pages' && !textViewAvailable}
+                    title={
+                      preview?.textView?.available === false
+                        ? preview.textView.reason ?? '文本视图不可用'
+                        : '文本视图（MarkItDown 转换，只读）'
+                    }
+                    onClick={() => {
+                      setTextView('text');
+                      if (!markdown && !markdownLoading) void loadMarkdown(file);
+                    }}
+                  >
+                    文本
+                  </button>
+                  {textView === 'text' ? <span className="dsh-fr-muted">· 只读</span> : null}
+                  <span className="dsh-fr-divider" />
+                </span>
+              ) : null}
               {preview?.kind === 'pages' && currentPage ? (
                 <>
                   <button
@@ -1652,6 +1839,20 @@ export function FileReviewPanel(): JSX.Element | null {
                     ＋ 批注图片
                   </button>
                 </>
+              ) : preview?.kind === 'markdown' ? (
+                <>
+                  <span className="dsh-fr-muted">
+                    文本 · 只读{preview.ext ? ` · ${preview.ext}` : ''} · {formatBytes(preview.size ?? file.size)}
+                  </span>
+                  <span className="dsh-fr-spacer" />
+                  <span className="dsh-fr-muted">
+                    {markdown
+                      ? `${markdown.lines} 行 · ${markdown.tool}${markdown.source === 'cache' ? ' · 缓存' : ''}`
+                      : textViewAvailable
+                        ? 'MarkItDown'
+                        : '未检测到 MarkItDown'}
+                  </span>
+                </>
               ) : (
                 <span className="dsh-fr-muted">{previewLoading ? '准备预览…' : previewError ? '预览不可用' : ''}</span>
               )}
@@ -1711,6 +1912,89 @@ export function FileReviewPanel(): JSX.Element | null {
                     <button className="dsh-fr-btn" onClick={() => void loadPreview(file)}>
                       重试
                     </button>
+                  </div>
+                ) : textMode ? (
+                  <div className="dsh-fr-md">
+                    <div className="dsh-fr-md-notice">文本与版式可能与原件略有差异，以页面视图为准。选中文字可按行号批注。</div>
+                    {markdownLoading ? (
+                      <div className="dsh-fr-preview-state">
+                        正在转换文本视图（首次约 10–15 秒，之后走缓存）…
+                        <span className="dsh-fr-preview-actions">
+                          <button
+                            className="dsh-fr-btn"
+                            onClick={() => {
+                              markdownAbort.current?.abort();
+                              setMarkdownLoading(false);
+                              setMarkdownCancelled(true);
+                            }}
+                          >
+                            取消
+                          </button>
+                        </span>
+                      </div>
+                    ) : markdownError && markdownUiError ? (
+                      <div className="dsh-fr-preview-error">
+                        <div className="dsh-fr-preview-error-title">{markdownUiError.title}</div>
+                        <div className="dsh-fr-preview-error-hint">{markdownUiError.hint}</div>
+                        <details className="dsh-fr-error-details">
+                          <summary>查看技术详情</summary>
+                          <pre>{markdownUiError.message || markdownError}</pre>
+                        </details>
+                        <button className="dsh-fr-btn" onClick={() => file && void loadMarkdown(file)}>
+                          重新检测 / 重试
+                        </button>
+                      </div>
+                    ) : markdownCancelled ? (
+                      <div className="dsh-fr-preview-state">
+                        已取消文本转换
+                        <span className="dsh-fr-preview-actions">
+                          <button className="dsh-fr-btn" onClick={() => file && void loadMarkdown(file)}>
+                            重新加载
+                          </button>
+                        </span>
+                      </div>
+                    ) : markdown ? (
+                      <>
+                        <div className="dsh-fr-md-paper">
+                          {markdownLineViews.map((line, index) => {
+                            const lineNumber = index + 1;
+                            const marked = markedMarkdownLines.has(lineNumber);
+                            const classes = `dsh-fr-md-line dsh-fr-md-${line.kind}${marked ? ' dsh-fr-md-marked' : ''}${
+                              markdownLine === lineNumber ? ' dsh-fr-md-active' : ''
+                            }`;
+                            return (
+                              <div key={lineNumber} className={classes} data-line={lineNumber}>
+                                <span className="dsh-fr-md-ln">{lineNumber}</span>
+                                {line.kind === 'table' ? (
+                                  <span className="dsh-fr-md-cells">
+                                    {(line.cells ?? []).map((cell, cellIndex) => (
+                                      <span key={cellIndex} className="dsh-fr-md-cell">
+                                        {cell || ' '}
+                                      </span>
+                                    ))}
+                                  </span>
+                                ) : (
+                                  <span className="dsh-fr-md-text">{line.kind === 'blank' ? '\u00a0' : line.text}</span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        {markdownLineViews.length < markdown.lines ? (
+                          <div className="dsh-fr-md-foot">
+                            已显示前 {markdownLineViews.length} 行，共 {markdown.lines} 行
+                            {markdown.truncated ? '（源文档更长）' : ''}
+                            <button className="dsh-fr-btn" onClick={() => setMarkdownShownAll(true)}>
+                              加载全部（较慢）
+                            </button>
+                          </div>
+                        ) : markdown.truncated ? (
+                          <div className="dsh-fr-md-foot">已显示前 {markdown.lines} 行（源文档更长）</div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="dsh-fr-preview-state">暂无文本内容</div>
+                    )}
                   </div>
                 ) : preview?.kind === 'media' ? (
                   mediaError ? (
@@ -2018,6 +2302,9 @@ export function FileReviewPanel(): JSX.Element | null {
             ) : (
               activeAnnotations.map((annotation) => (
                 <div className="dsh-fr-card" key={annotation.id} style={annotation.status === 'resolved' ? { opacity: 0.55, borderLeftColor: '#6ee7a8' } : undefined}>
+                  {annotation.view === 'text' ? (
+                    <div className="dsh-fr-card-chip">文本视图 · {textAnnotationRange(annotation)}</div>
+                  ) : null}
                   <div className="dsh-fr-card-quote">{annotation.block ? annotation.block.label : `“${annotation.quote}”`}</div>
                   <div className="dsh-fr-card-text">{annotation.text}</div>
                   <div className="dsh-fr-card-foot">

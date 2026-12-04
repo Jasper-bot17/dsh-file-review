@@ -51,6 +51,26 @@
 
 v0.1.0 起 xlsx 走 DOM 表格渲染，正常带网格与行列标；如果看到的是「转页图」样式，说明装的是旧版本（≤ 0.1.0 早期构建），升级后重启宿主。
 
+### 文本视图打不开 / 文本 tab 是灰的（v0.4.0）
+
+文本视图依赖本机 MarkItDown，属可选增强；页面视图、编辑、批注、导出一律不受影响。
+
+- 先确认装好：`markitdown --version` 能输出版本（实测 0.1.9）；`uv tool install markitdown` 或 `pipx install markitdown`。
+- 插件查找顺序：`DSH_FILE_REVIEW_MARKITDOWN` → `%USERPROFILE%\.markitdown-bin\markitdown.cmd` → PATH。装好后仍找不到，就在环境变量里指定 CLI 路径，或设 `DSH_FILE_REVIEW_MARKITDOWN_PYTHON` 指向 Python 跑 `-m markitdown`。
+- 只有 `.docx` / `.pptx` 是「页面｜文本」双视图；`.doc` / `.ppt` 0.1.9 转不了（415，先转 docx / pptx）；PDF 不提供文本视图；xlsx 走原生表格。
+
+### 文本视图报错码对照
+
+| 错误码 | 含义 | 处理 |
+|---|---|---|
+| `MARKITDOWN_MISSING` 503 | 没找到 MarkItDown | 装 MarkItDown 或设 CLI 路径；装完刷新页面 |
+| `MARKITDOWN_TIMEOUT` 504 | 转换超时（默认 30 s） | 文件过大 / 首次 import 慢；调大 `DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS`（5–600 s）后重试 |
+| `MARKITDOWN_FAILED` 500 | 转换进程异常退出 | 用 MarkItDown 命令行手动转一次看 traceback；确认文件没坏 |
+| `MARKITDOWN_TOO_LARGE` 413 | 输入超过 10 MB | 拆分文件，或走页面视图 |
+| `MARKITDOWN_BAD_OUTPUT` 502 | 没有可提取文字（扫描件 / 空文档） | 点「切回页面视图」用整页批注 |
+
+转换慢是已知成本：按需转换、首次约 4–15 s（按机器与文件而定），之后按内容 sha256 命中缓存约 6–20 ms；0.4.1 计划上常驻 helper 进一步降低首次成本。
+
 ## 3. 编辑与保存
 
 ### 保存报 409

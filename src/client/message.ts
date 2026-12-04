@@ -17,6 +17,8 @@ export interface Annotation {
   block?: AnnotationBlock;
   /** S3 分页文档文字层批注：1-based 页码，配合 quote 输出「第N页 【原文】…」 */
   page?: number;
+  /** v0.4.0 文本视图（MarkItDown）批注：行号是转换后 Markdown 的行，消息必须带视图标记 */
+  view?: 'text';
 }
 
 export interface AnnotationBlock {
@@ -57,6 +59,7 @@ export function escapeMessageText(value: string): string {
  * 2026-11-20 S2 补充：整页/图片/工作表批注用 label，一律不输出【原文】。
  * 2026-11-20 S3 补充：分页文档文字层批注输出「第N页 【原文】"…"」，与行号批注同构。
  * 2026-11-20 xlsx DOM 表格补充：块批注（工作表/单元格/区域）一律不输出【原文】。
+ * v0.4.0 文本视图补充：MarkItDown 行号不是原件行号，必须带「文本视图 Lx-y」前缀，裸行号不合规。
  */
 export function buildAnnotationMessage(options: MessageOptions): string {
   const { relPath, version, annotations, includePath, includeQuote } = options;
@@ -78,7 +81,7 @@ export function buildAnnotationMessage(options: MessageOptions): string {
         lines.push(`${index + 1}. ${pageLabel} 【意见】${text}`);
       }
     } else {
-      const range = `L${annotation.from}-${annotation.to}`;
+      const range = `${annotation.view === 'text' ? '文本视图 ' : ''}L${annotation.from}-${annotation.to}`;
       const quote = escapeMessageText(annotation.quote);
       if (includeQuote) {
         lines.push(`${index + 1}. ${range} 【原文】"${quote}"`);

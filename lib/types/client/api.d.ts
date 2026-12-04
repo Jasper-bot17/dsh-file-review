@@ -8,7 +8,7 @@ export interface TreeEntry {
     mtimeMs: number;
     editable: boolean;
 }
-export type PreviewKind = 'text' | 'image' | 'media' | 'pages' | 'sheet' | 'unsupported';
+export type PreviewKind = 'text' | 'image' | 'media' | 'pages' | 'sheet' | 'unsupported' | 'markdown';
 export interface SheetSummary {
     index: number;
     name: string;
@@ -38,6 +38,24 @@ export interface PreviewInfo {
     /** xlsx DOM 表格：工作表列表；active 是默认表下标 */
     sheets?: SheetSummary[];
     active?: number;
+    /** markdown 兜底格式（docx/pptx/pdf 也有）：扩展名 */
+    ext?: string;
+    /** 文本视图是否可用（MarkItDown 检测结果） */
+    textView?: {
+        available: boolean;
+        tool?: string;
+        reason?: string;
+    };
+}
+/** GET /markdown：转换后的文本视图内容 */
+export interface MarkdownPayload {
+    kind: 'markdown';
+    markdown: string;
+    truncated: boolean;
+    lines: number;
+    tookMs: number;
+    tool: string;
+    source: 'cache' | 'markitdown' | 'injected';
 }
 /** xlsx 单元格（Host 只返回有值的格子） */
 export interface SheetCell {
@@ -119,6 +137,8 @@ export declare function statFile(sessionId: string | null, path: string): Promis
 }>;
 /** S2 预览元数据：文本 / 图片 / 分页文档（Office、PDF） */
 export declare function getPreview(sessionId: string | null, path: string, signal?: AbortSignal): Promise<PreviewInfo>;
+/** 文本视图：MarkItDown 转换后的 Markdown（按内容 sha256 在 Host 侧缓存） */
+export declare function getMarkdown(sessionId: string | null, path: string, signal?: AbortSignal): Promise<MarkdownPayload>;
 /** xlsx 单表数据（DOM 表格渲染，文字原生可选）；full=true 走二次确认的「加载全部」 */
 export declare function getSheet(sessionId: string | null, path: string, sheet: number, signal?: AbortSignal, full?: boolean): Promise<SheetData>;
 /** 分页文档第 page 页的 PNG 地址（key 是 Host 侧 sha256，用来固定版本） */

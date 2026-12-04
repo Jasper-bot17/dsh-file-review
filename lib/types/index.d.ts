@@ -40,5 +40,34 @@ interface HostContext {
     };
     logger?: LoggerLike;
 }
+export type MarkdownSource = 'cache' | 'markitdown' | 'injected';
+export interface MarkdownPayload {
+    kind: 'markdown';
+    markdown: string;
+    truncated: boolean;
+    lines: number;
+    tookMs: number;
+    tool: string;
+    source: MarkdownSource;
+}
+export interface MarkdownConvertInput {
+    absolutePath: string;
+    sha256: string;
+    ext: string;
+}
+export interface MarkdownConverterLike {
+    convert(input: MarkdownConvertInput): Promise<{
+        markdown: string;
+        truncated: boolean;
+        lines: number;
+        tookMs: number;
+        tool: string;
+    }>;
+    available?(): Promise<{
+        available: boolean;
+        tool?: string;
+        reason?: string;
+    }>;
+}
 export declare function apply(ctx: HostContext): void;
 export {};

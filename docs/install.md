@@ -110,3 +110,45 @@ dsh web --port 50123 --no-open --host 127.0.0.1
 4. 桌面 GUI 端口每次启动变化，文档/脚本别写死；从 `dsh web` 日志或窗口地址栏取。
 5. 验收用的隔离实例用完必须杀进程，避免挤占正在使用的 GUI。
 6. `dsh --profile <p> --dump-config` 是**只读**组合检查，不启动服务，可以随便跑。
+
+<a id="markitdown"></a>
+
+## 7. 可选组件：MarkItDown（文本视图）
+
+文本视图（v0.4.0）是**可选增强**：不装时页面预览、编辑、批注、持久化、导出全部正常，只是文本 tab 置灰。
+
+```powershell
+# 任选一种装法（跨平台通用）
+uv tool install markitdown
+# 或
+pipx install markitdown
+# 或
+python -m pip install --user markitdown
+
+# 确认 CLI 可用（实测版本 0.1.9）
+markitdown --version
+```
+
+插件查找顺序（无设置 UI，只认环境变量）：
+
+1. `DSH_FILE_REVIEW_MARKITDOWN`：CLI 的绝对路径或命令名（`.exe` / `.cmd` 均可）。
+2. `%USERPROFILE%\.markitdown-bin\markitdown.cmd`（Windows 常见安装位置）。
+3. `PATH` 里的 `markitdown`。
+
+只装了 Python 包、没有 CLI 时，设 `DSH_FILE_REVIEW_MARKITDOWN_PYTHON` 指向 Python 解释器，插件用 `-m markitdown` 调用。
+
+| 项 | 值 |
+|---|---|
+| 输入上限 | **10 MB**（超限 413 `TOO_LARGE`） |
+| 输出上限 | 截断 **2 MB / 5,000 行**，前端首屏 1,000 行 |
+| 超时 | 默认 **30 s**，`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS` 可配（5–600 s） |
+| 缓存 | 系统临时目录 `dsh-file-review-preview/markdown/`，按内容 sha256 |
+| 联网 | 不需要 Azure key / Document Intelligence，转换在本机完成，不上传文件 |
+
+验收：
+
+- [ ] 未装 MarkItDown 时：文本 tab 置灰，页面视图正常，其余功能不受影响
+- [ ] 装好后打开 docx / pptx：「页面｜文本」可切换，文本视图有行号列
+- [ ] 选中行加批注 → 消息为 `1. 文本视图 L12-12 【原文】"…" 【意见】…`
+- [ ] 同一文件二次打开命中缓存（约 6–20 ms），首次约 4–15 s 有转换中骨架
+- [ ] `.doc` / `.ppt` 返回 415 并提示先转 docx / pptx；PDF 没有文本 tab

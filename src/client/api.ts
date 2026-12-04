@@ -12,7 +12,7 @@ export interface TreeEntry {
   editable: boolean;
 }
 
-export type PreviewKind = 'text' | 'image' | 'media' | 'pages' | 'sheet' | 'unsupported';
+export type PreviewKind = 'text' | 'image' | 'media' | 'pages' | 'sheet' | 'unsupported' | 'markdown';
 
 export interface SheetSummary {
   index: number;
@@ -45,6 +45,21 @@ export interface PreviewInfo {
   /** xlsx DOM 表格：工作表列表；active 是默认表下标 */
   sheets?: SheetSummary[];
   active?: number;
+  /** markdown 兜底格式（docx/pptx/pdf 也有）：扩展名 */
+  ext?: string;
+  /** 文本视图是否可用（MarkItDown 检测结果） */
+  textView?: { available: boolean; tool?: string; reason?: string };
+}
+
+/** GET /markdown：转换后的文本视图内容 */
+export interface MarkdownPayload {
+  kind: 'markdown';
+  markdown: string;
+  truncated: boolean;
+  lines: number;
+  tookMs: number;
+  tool: string;
+  source: 'cache' | 'markitdown' | 'injected';
 }
 
 /** xlsx 单元格（Host 只返回有值的格子） */
@@ -181,6 +196,16 @@ export async function getPreview(
 ): Promise<PreviewInfo> {
   const data = await request<{ preview: PreviewInfo }>(`/preview${qs(sessionId, { path })}`, { signal });
   return data.preview;
+}
+
+/** 文本视图：MarkItDown 转换后的 Markdown（按内容 sha256 在 Host 侧缓存） */
+export async function getMarkdown(
+  sessionId: string | null,
+  path: string,
+  signal?: AbortSignal,
+): Promise<MarkdownPayload> {
+  const data = await request<{ markdown: MarkdownPayload }>(`/markdown${qs(sessionId, { path })}`, { signal });
+  return data.markdown;
 }
 
 /** xlsx 单表数据（DOM 表格渲染，文字原生可选）；full=true 走二次确认的「加载全部」 */

@@ -12,7 +12,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Jasper-bot17/dsh-file-review" alt="license"></a>
 </p>
 
-> 当前版本 **v0.3.0**（2026-11-28）：修掉「页图放大就糊」和「音视频打不开」——页图 DPI 120 → 240，新增视频/音频预览（HTTP Range 流式、可拖动进度条、按时间码批注），补 `avif`/`ico` 和 `tiff`/`heic` 的明确提示。支持状态见下方「支持格式」矩阵。
+> 当前版本 **v0.4.0（2026-12-04）**：新增可选「**文本视图**」——docx / pptx 页图旁切到 Markdown 文本读，行号区间批注回传 AI；`.xls` / `.epub` 只有文本视图；PDF 不提供（中文断行会让行号批注误导 AI）。需要本机装 MarkItDown，不装不影响其余功能，详见下方「文本视图」与 [docs/install.md#markitdown](docs/install.md#markitdown)。
+>
+> v0.3.0（2026-11-28）：修掉「页图放大就糊」和「音视频打不开」——页图 DPI 120 → 240，新增视频/音频预览（HTTP Range 流式、可拖动进度条、按时间码批注），补 `avif`/`ico` 和 `tiff`/`heic` 的明确提示。支持状态见下方「支持格式」矩阵。
 >
 > 上一版 v0.2.0（2026-11-27）：批注持久化、多文件标签（≤8）、快捷键、外部修改提示。
 
@@ -60,18 +62,42 @@ AI 写完一个文件，人打开总会发现细节问题；用聊天一句句�
 | 类型 | 扩展名 | 预览方式 | 批注锚点 | 状态 |
 |---|---|---|---|---|
 | 文本 / 代码 | `.md` `.markdown` `.mdx` `.txt` `.log` `.csv` `.tsv` `.json` `.jsonl` `.yaml` `.yml` `.toml` `.ini` `.cfg` `.conf` `.env` `.properties` 及 `.py` `.js` `.ts` `.tsx` `.jsx` `.vue` `.svelte` `.html` `.css` `.scss` `.xml` `.svg` `.sql` `.sh` `.ps1` `.java` `.c` `.h` `.cpp` `.rs` `.go` `.rb` `.php` `.lua` `.swift` `.kt` 等（共 60 种，另含 `Dockerfile` `Makefile` `README`） | 原文编辑、保存（写回前 `.bak`） | 行号区间 | **v0.2.0** |
-| Word / PowerPoint | `.docx` `.pptx` | 本地转页图 + 透明文字层 | 页 + 原文摘录 | **v0.2.0**（页图 120 DPI，**v0.3.0 提至 240**） |
-| PDF | `.pdf` | 按页渲染 + 文字层 | 页 + 原文摘录 | **v0.2.0**（同上） |
+| Word / PowerPoint | `.docx` `.pptx` | 本地转页图 + 透明文字层；**v0.4.0 页图旁可切「文本」（需 MarkItDown）** | 页 + 原文摘录 / 文本行号 | **v0.2.0**（页图 **v0.3.0** 提至 240） |
+| PDF | `.pdf` | 按页渲染 + 文字层；**v0.4.0 不提供文本视图**（中文断行、字间空格会让行号批注误导 AI） | 页 + 原文摘录 | **v0.2.0**（同上） |
 | Excel | `.xlsx` | DOM 表格（行号列标、网格线、冻结窗格、大表截断） | 单元格 / 区域 | **v0.2.0** |
 | 图片 | `.png` `.jpg` `.jpeg` `.gif` `.webp` `.bmp` | 原图，不重采样 | 整图 | **v0.2.0** |
 | 图片（新增） | `.avif` `.ico` | 原图 | 整图 | **v0.3.0** |
 | TIFF / HEIC | `.tif` `.tiff` `.heic` | 错误卡：提示转 `png` 后预览 | — | **v0.3.0** |
+| 旧版 Office / 电子书（仅文本视图） | `.xls` `.epub` | MarkItDown 转 Markdown，只读文本视图，可按行号加批注 | 文本行号 | **v0.4.0**（需装 MarkItDown） |
+| 旧版 Word / PowerPoint | `.doc` `.ppt` | 415：请先转成 `.docx` / `.pptx`（MarkItDown 0.1.9 不支持旧格式） | — | **v0.4.0** |
 | 视频（可播放） | `.mp4` `.m4v` `.webm` `.ogv` `.mov`（H.264） | 原生播放器 + `/raw` Range 流式（200/206/416）+ `HEAD` | 时间码（秒） | **v0.3.0** |
 | 视频（浏览器不支持的编码） | 非 H.264 的 `.mov`、HEVC 编码的 `.mp4` 等 | 错误卡：`videoWidth===0` 或 2.5 s 内无元数据即判定，提示转 MP4(H.264) / WebM，不黑屏 | — | **v0.3.0** |
 | 音频 | `.mp3` `.wav` `.m4a` `.aac` `.flac` `.ogg` `.oga` `.opus` | 原生播放器 + `/raw` Range 流式（200/206/416）+ `HEAD` | 时间码（秒） | **v0.3.0** |
 | 其他 | 任意 | 明确提示不支持 + 建议（如转 pdf / png） | — | **v0.2.0** |
 
 > 视频 / 音频能否播放取决于**浏览器原生编解码能力**：H.264 + AAC 的 `mp4`、VP9 + Opus 的 `webm` 最稳；H.264 的 `mov` 可播，HEVC 编码或非 H.264 的 `mov` 由客户端看门狗兜底（`loadedmetadata` 后 `videoWidth` 为 0，或 2.5 s 内没有元数据即出错误卡），不会黑屏。`.ogg`/`.oga`/`.opus` 归音频（Ogg Vorbis / Opus）；裸 ADTS `.aac` 在部分 Chromium 下不稳，遇到就按错误卡提示处理。
+
+## 文本视图（可选增强，v0.4.0）
+
+装 MarkItDown 后，docx / pptx 的页图上方会多一个「页面 ｜ 文本」切换：文本侧是只读 Markdown 渲染（行号列、标题 / 表格 / 列表 / 代码保留），选中行即可加批注。批注消息固定带视图标记，AI 不会拿转换后的行号去原文件里找：
+
+<p align="center">
+  <img src="docs/assets/text-view.png" alt="切到文本视图：行号列、选中行加批注，右侧批注卡显示「文本视图 · L1-1」。" width="880">
+</p>
+
+| 首屏 1,000 行 + 「加载全部」 | 未装 MarkItDown 的降级卡 |
+| --- | --- |
+| ![超过 1,000 行先渲染首屏，底部可加载全部（较慢）](docs/assets/text-view-truncated.png) | ![未检测到 MarkItDown 时只禁用文本视图，页面视图与批注不受影响](docs/assets/text-view-fallback.png) |
+
+```text
+1. 文本视图 L12-12 【原文】"…" 【意见】…
+```
+
+- **覆盖范围**：`.docx` / `.pptx` 页面 + 文本双视图；`.xls` / `.epub` 只有文本视图；`.doc` / `.ppt` 仍是 415（先转成 docx / pptx）；PDF 不提供文本视图（中文按字断行、字间插空格，行号批注会误导 AI，继续用页面 + 文字层）；xlsx 保持原生表格；`.html` 走现有可编辑文本预览。
+- **上限与截断**：Host 硬上限 5,000 行 / 2 MB，超出按行边界截断并提示「已显示前 5,000 行（源文档更长）」；前端首屏渲染 1,000 行，点「加载全部」渲染**已经拿到的内容**（不是假按钮）。
+- **性能**：按需转换 + 按内容 sha256 缓存（系统临时目录，不写工作区），同一文件二次打开约 6–20 ms；首次转换约 4–15 s（按机器与文件而定），期间显示转换中骨架，不阻塞页面视图。输入上限 10 MB，默认超时 30 s（`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS` 可配）。
+- **降级**：没装 / 找不到 MarkItDown → 文本 tab 置灰并给安装指引；扫描件或空文档 → `BAD_OUTPUT` 错误卡「这个文件没有可提取的文字（可能是扫描件或空文档）」+「切回页面视图」；转换失败给原因和重试，不影响页面预览、批注、持久化与导出。
+- **安装（可选）**：`uv tool install markitdown` 或 `pipx install markitdown`，确认 `markitdown --version` 可用（0.1.9 实测）；插件按 `DSH_FILE_REVIEW_MARKITDOWN`（CLI 路径 / 命令）→ `%USERPROFILE%\.markitdown-bin\markitdown.cmd` → PATH 查找，或设 `DSH_FILE_REVIEW_MARKITDOWN_PYTHON` 跑 `-m markitdown`。不需要 Azure key，转换在本机完成、不上传文件。详见 [docs/install.md#markitdown](docs/install.md#markitdown)。
 
 ## 界面预览
 
@@ -165,13 +191,14 @@ dsh plugin --profile desktop add "C:\...\dsh-file-review"
 - 验证是否装进组合树，**不要**用 `dsh --profile desktop --dump-config`：desktop profile 由 Electron 桌面宿主独占管理，该命令会报 `profile "desktop" is managed exclusively by the Electron application`（exit 1）。可行方式：在隔离 `DSH_HOME` 里装 web profile 后 `dsh --profile web --dump-config` 检查，或重启后看会话输入条左侧是否出现「📝 批注」入口。
 - 工程依赖统一用 **npm**（仓库带 `package-lock.json`）。`dsh plugin` 内部用 DSH 自带的 pnpm 装插件，那只服务装插件，不要混 lockfile。
 - 安装、卸载、重启影响、免重启验收的权威版本见 [docs/install.md](docs/install.md)。
+- **可选：文本视图（v0.4.0）** 需要本机有 MarkItDown。装法：`uv tool install markitdown` 或 `pipx install markitdown`，然后确认 `markitdown --version` 可用；也可用环境变量 `DSH_FILE_REVIEW_MARKITDOWN` 指定 CLI 路径、`DSH_FILE_REVIEW_MARKITDOWN_PYTHON` 指定 Python 解释器（跑 `-m markitdown`）。不装时页面预览、编辑、批注、导出全部照旧，只是文本 tab 置灰。详见 [docs/install.md#markitdown](docs/install.md#markitdown)。
 
 ## 使用
 
 1. 打开 Web GUI 会话，点输入条左侧「📝 批注」入口打开浮层面板。
 2. 在文件树里选工作区内的文件；需要对照时用标签打开多个文件（最多 8 个）。
 3. 文本文件：直接改 → `Ctrl/Cmd+S` 保存；或选中一段 → 加批注。
-   Office/PDF：在页图上选中原文 → 加批注；无文字层时用「＋ 批注本页」兜底。
+   Office/PDF：在页图上选中原文 → 加批注；无文字层时用「＋ 批注本页」兜底。装了 MarkItDown 的 docx / pptx 可在页图上方切「文本」，选中行按行号批注（消息带「文本视图」标记）。
    表格：点单元格或拖选区域 → 加批注。
    图片：整图批注。
    视频/音频：直接播放，拖到要说的位置 → 按时间码加批注（点批注卡可 seek 回该秒）。
@@ -191,6 +218,8 @@ dsh plugin --profile desktop add "C:\...\dsh-file-review"
 | 写回备份 | 覆盖保存前生成同名 `.bak` |
 | 面板尺寸 | 记在浏览器 localStorage |
 | 媒体预览 | 单文件 ≤ **4 GB**，走 Range 流式读取，不整读进内存 |
+| 文本视图（v0.4.0） | 可选，无设置 UI，只认环境变量：`DSH_FILE_REVIEW_MARKITDOWN`（CLI 路径 / 命令，缺省 `%USERPROFILE%\.markitdown-bin\markitdown.cmd` → PATH）、`DSH_FILE_REVIEW_MARKITDOWN_PYTHON`（跑 `-m markitdown`）、`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS`（默认 **30000**，可配 5–600 s） |
+| 文本视图上限 | 输入 ≤ **10 MB**（超限 413 `TOO_LARGE`）；输出截断 **2 MB / 5,000 行**，首屏 1,000 行；缓存在系统临时目录 `dsh-file-review-preview/markdown/`（按内容 sha256，不写工作区） |
 | 主题 | 跟随 DSH Web GUI 的深色 / 浅色 |
 | 隔离验收实例 | 用 `DSH_HOME` 指到独立目录 + `dsh web --port <空闲端口>`（见 [docs/install.md](docs/install.md) §4） |
 
@@ -224,6 +253,15 @@ v0.2.0 走 Host `/plugins/dsh-file-review/api/send`，请求失败时面板会�
 
 **Q：Node.js 版本有什么要求？**  
 >= 22.13 或 24 LTS；22.0–22.12 会在 PDF 解析处失败。
+
+**Q：文本视图要额外装东西吗？**  
+要。文本视图是可选增强，依赖本机 MarkItDown（0.1.9 实测）；`uv tool install markitdown` 或 `pipx install markitdown`，确认 `markitdown --version` 可用后刷新页面即可。不装时页面视图、编辑、批注、导出都不受影响，只是文本 tab 置灰。
+
+**Q：为什么 PDF 没有文本视图？**  
+实测 PDF 转文本后中文按字断行、字间插空格，按行号回传会让 AI 在原文里找错位置；所以 PDF 继续用「页面 + 文字层」批注，文本视图只给 docx / pptx 与 `.xls` / `.epub`。`.doc` / `.ppt` 需要先转成 docx / pptx。
+
+**Q：文本视图报 `MARKITDOWN_MISSING` / `BAD_OUTPUT` 怎么办？**  
+`MARKITDOWN_MISSING`：没找到 MarkItDown，检查 PATH 或设 `DSH_FILE_REVIEW_MARKITDOWN`；`BAD_OUTPUT`：文件是扫描件或没有可提取文字，换页面视图加整页批注；`TIMEOUT`：文件过大或首次 import 慢，可调大 `DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS` 后重试。
 
 **Q：怎么卸载？**  
 `dsh plugin --profile desktop remove dsh-file-review`，然后重启桌面宿主。
@@ -268,7 +306,8 @@ v0.2.0 走 Host `/plugins/dsh-file-review/api/send`，请求失败时面板会�
 | 0.1.0 | 预览 / 编辑 / 批注 / 发给 AI 闭环；docx / xlsx / pptx / pdf / 图片 | 已发布（2026-11-22） |
 | 0.2.0 | 批注持久化、多文件标签（≤8）、快捷键、外部修改提示；CI 升 v5、文档重写、真机截图 | 已发布（2026-11-27） |
 | 0.3.0 | 画质提升（页图 DPI 120→240）、视频与音频预览（Range 流式 + 时间码批注）、`avif`/`ico`、`tiff`/HEVC 友好错误卡 | 已发布（2026-11-28） |
-| 0.4.0 | 行级 diff 高亮、AI 改完原地刷新、拖拽打开、批注导出增强 | 计划 |
+| 0.4.0 | 文本视图（可选 MarkItDown）：docx / pptx「页面｜文本」切换、只读行号视图与行号批注，`.xls` / `.epub` 文本兜底；行级 diff、拖拽打开顺延 | 已发布（2026-12-04） |
+| 0.4.1 | MarkItDown 常驻 helper（首次之后毫秒级）、`.msg` 与 `.doc` / `.ppt` 先转 docx / pptx、PDF 文本视图评估 | 计划 |
 
 ## 文档
 
@@ -276,6 +315,7 @@ v0.2.0 走 Host `/plugins/dsh-file-review/api/send`，请求失败时面板会�
 - [docs/usage.md](docs/usage.md)：完整操作指南与边界
 - [docs/architecture.md](docs/architecture.md)：Host/Client 结构、API、数据模型与构建
 - [docs/troubleshooting.md](docs/troubleshooting.md)：常见问题排查
+- [docs/release-notes-0.4.0.md](docs/release-notes-0.4.0.md)：0.4.0 Release notes
 - [docs/release-notes-0.3.0.md](docs/release-notes-0.3.0.md)：0.3.0 Release notes
 - [docs/release-notes-0.2.0.md](docs/release-notes-0.2.0.md)：0.2.0 Release notes
 - [SECURITY.md](SECURITY.md)：安全边界与私密漏洞报告

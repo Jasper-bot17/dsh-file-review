@@ -73,6 +73,7 @@ Client 不直接碰文件系统，也不自己判断路径安全——安全判�
 | GET | `/api/textlayer` | 某页的归一化文字块坐标（供透明文字层） |
 | GET | `/api/raw` | 图片原样字节；视频 / 音频二进制（`Range` 200 / 206 / 416，补 `HEAD`，单文件 ≤ 4 GB） |
 | GET / PUT | `/api/annotations` | v0.2.0：读 / 写当前文件的持久化批注（存储位置由 Host 从会话工作区推导） |
+| GET | `/api/markdown` | v0.4.0：文本框视图，调 MarkItDown 返回 `{ok:true, markdown:{kind, markdown, truncated, lines, tookMs, tool, source}}`；`source` 为 `cache` / `markitdown` / `injected`；仅 `.docx` / `.pptx` / `.xls` / `.epub`（PDF 不开放） |
 
 错误统一返回 JSON：`{ code, message, detail? }`，常用 code 见 §5。
 
@@ -83,6 +84,15 @@ Client 不直接碰文件系统，也不自己判断路径安全——安全判�
 3. 盘根、`..`、绝对路径、工作区外 → 400 / 403；
 4. 通过后做读写 / 转换 / 缓存；
 5. 响应 JSON 或二进制（PNG / PDF / 图片）。
+
+### 3.3 MarkItDown 调用约定（v0.4.0）
+
+- **配置**：无设置 UI，只认环境变量 `DSH_FILE_REVIEW_MARKITDOWN`（CLI 路径 / 命令；缺省按 `%USERPROFILE%\.markitdown-bin\markitdown.cmd` → PATH 查找）、`DSH_FILE_REVIEW_MARKITDOWN_PYTHON`（跑 `-m markitdown`）、`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS`（默认 30000，可配 5–600 s）。
+- **拉起方式**：解析到 `.exe` 直接 spawn；解析到 `.cmd` / `.bat` 先读出真实 exe 再 spawn，读不出时用 `cmd.exe /d /c` 双层引号包装（非 `shell:true`）。强制 `PYTHONUTF8=1`，转换统一 `-o` 写 UTF-8（无 BOM）临时文件再读，绕开 stdout 编码坑。
+- **上限**：输入 ≤ 10 MB（超限 413 `TOO_LARGE`）；输出截断 2 MB / 5,000 行并置 `truncated`（内部另有 8 MB 子进程输出缓冲保护，不对用户暴露）；超时 kill 进程树，避免 python 残留。
+- **缓存**：系统临时目录 `dsh-file-review-preview/markdown/<sha256>-<ext>.md+json`，按**内容 sha256** 而非 path+mtime+size；不写工作区 `.dsh-file-review/`（那是批注数据目录）。同一 sha256 的并发请求合并。
+- **错误**：`MARKITDOWN_MISSING` 503 / `TIMEOUT` 504 / `FAILED` 500 / `TOO_LARGE` 413 / `BAD_OUTPUT` 502（扫描件 / 空输出）；`NOT_MARKDOWN` 400 为内部错误码，不进公开错误表。
+- **格式**：`.docx` / `.pptx` 双视图，`.xls` / `.epub` 仅文本视图；`.doc` / `.ppt` 415（0.1.9 不支持）；PDF 不开文本视图；xlsx 保持 DOM 表格；`.html` 走可编辑文本预览。
 
 ## 4. 数据模型
 
@@ -100,6 +110,7 @@ Client 不直接碰文件系统，也不自己判断路径安全——安全判�
 | `createdAt` / `sentAt` | 时间戳；`sentAt` 仅在「发给 AI」成功后写入 |
 | `page` | 分页文档（docx/pptx/pdf）的 1-based 页码 |
 | `block` | 块级批注 `AnnotationBlock`：`{ page, label, sheet?, range?, selected? }`，用于页 / 工作表 / 单元格区域 / 整图 |
+| `view?` | `'text'`：v0.4.0 文本视图行号批注标记；消息前缀「文本视图 」，页面 / 块批注不带 |
 
 块级批注消息一律不带【原文】；`selected` 只是 UI 选中态，不进入消息。
 
@@ -129,6 +140,12 @@ Client 不直接碰文件系统，也不自己判断路径安全——安全判�
 
 块级批注（工作表 / 单元格 / 区域 / 图片）不带【原文】；路径与摘录做 Markdown 转义，防止消息被结构破坏。
 
+v0.4.0 文本视图的行号批注为「文本行号」口径，消息首行带视图标记（裸 `L12-12` 不合格，AI 会误在原文里按行找）：
+
+```text
+1. 文本视图 L12-12 【原文】"…" 【意见】…
+```
+
 ## 5. 错误码
 
 | code | HTTP | 场景 |
@@ -146,6 +163,11 @@ Client 不直接碰文件系统，也不自己判断路径安全——安全判�
 | `BAD_XML_ENTITY` | 400 | 非法 XML 字符实体（xlsx 解析） |
 | `UNSAFE_XML` | 400 | xlsx 含 DOCTYPE / ENTITY 等不安全 XML 声明，拒绝解析 |
 | `NO_SHEET` | 404 | 工作表读取失败；根因放在 `detail.reason`（如 `ZIP_TOO_MANY_ENTRIES` 等，**不作为顶层 code**） |
+| `MARKITDOWN_MISSING` | 503 | v0.4.0：找不到 MarkItDown（未安装 / CLI 路径不可用），文本 tab 置灰并给安装指引 |
+| `MARKITDOWN_TIMEOUT` | 504 | v0.4.0：文本视图转换超时（默认 30 s，可配） |
+| `MARKITDOWN_FAILED` | 500 | v0.4.0：转换进程异常退出 / 输出含替换字符 |
+| `MARKITDOWN_TOO_LARGE` | 413 | v0.4.0：文本视图输入超过 10 MB |
+| `MARKITDOWN_BAD_OUTPUT` | 502 | v0.4.0：扫描件 / 空文档等没有可提取文字（client 文案「这个文件没有可提取的文字（可能是扫描件或空文档）」+「切回页面视图」） |
 
 批注存储坏 JSON 时按空批注处理、不返回错误码；显式 `degraded` 提示与坏文件改名列 0.2.1。其余错误见 `src/index.ts` 的 `ReviewError` 列表。
 

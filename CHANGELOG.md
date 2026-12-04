@@ -2,6 +2,48 @@
 
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-04
+
+新增可选「文本视图」：装了 MarkItDown 就能把 docx / pptx 读成 Markdown，按行号加批注并回传 AI；不装不影响任何已有功能。
+
+### 新增
+
+- **文本视图（可选增强，MarkItDown）**：docx / pptx 页图上方多一个「页面 ｜ 文本」切换；文本侧为只读 Markdown 渲染（行号列、标题 / 表格 / 列表 / 代码保留），选中行即可按行号批注；`.xls` / `.epub` 只有文本视图；新增 `GET /api/markdown` 与 `/api/preview` 的 `textView` 字段
+- **行号批注回传**：`Annotation.view='text'`，消息固定 `1. 文本视图 L12-12 【原文】"…" 【意见】…`（裸 `L12-12` 不合格——AI 会拿转换后行号去原文件里找）
+- **文本视图缓存**：按内容 sha256 存系统临时目录 `dsh-file-review-preview/markdown/<sha256>-<ext>.md` + 同名 `.json` 元数据，同一文件二次打开约 **6–20 ms**；不写工作区 `.dsh-file-review/`，同 sha256 并发请求合并为一个子进程
+- **安装与降级文档**：MarkItDown 可选安装、环境变量与查找顺序、未安装 / 扫描件 / 超时 / 超限的错误码与文案
+
+### 变更
+
+- 文本视图输入上限 **10 MB**（超限 413 `TOO_LARGE`），默认超时 **30 s**（`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS`，可配 5–600 s），超时 kill 进程树
+- 转换统一 `-o` 写 UTF-8（无 BOM）临时文件再读，并强制 `PYTHONUTF8=1`，绕开 stdout 编码坑；不继承 Azure Document Intelligence 变量
+- 输出截断 **2 MB / 5,000 行**，前端首屏 1,000 行；Host 已截断时按钮不出现并改文案「已显示前 5,000 行（源文档更长）」
+- 415 兜底范围：`.xls` / `.epub` 走只读文本视图；`.doc` / `.ppt` 仍 415（0.1.9 不支持，先转 docx / pptx）；PDF 不开放文本视图（中文断行会误导行号批注）；`.html` 走现有可编辑文本预览；xlsx 保持 DOM 表格
+- 无设置 UI：只认 `DSH_FILE_REVIEW_MARKITDOWN`（CLI 路径 / 命令，缺省 `%USERPROFILE%\.markitdown-bin\markitdown.cmd` → PATH）、`DSH_FILE_REVIEW_MARKITDOWN_PYTHON`（`-m markitdown`）、`DSH_FILE_REVIEW_MARKITDOWN_TIMEOUT_MS`
+
+### 修复
+
+- 文本视图批注消息缺视图标记：改为固定前缀「文本视图 」，页面 / 块批注不受影响
+- 扫描件 / 空文档不再抛空白屏：映射为 `MARKITDOWN_BAD_OUTPUT`（502），错误卡给「这个文件没有可提取的文字（可能是扫描件或空文档）」+「切回页面视图」
+- **PDF 不再开放文本视图**：`/preview` 对 pdf 返回 `textView.available=false`（带原因），`/markdown` 直接 400 `NOT_MARKDOWN`；前端 `isPdfFile` 不渲染「页面｜文本」切换（双保险）
+- **长文截断可继续加载**（V-27）：首屏 1,000 行时 footer 显示「已显示前 X 行，共 5,000 行」+「加载全部（较慢）」，点击后真渲染 1001–5,000 行；只有 Host 已截断或已全量显示时才改文案「已显示前 5,000 行（源文档更长）」
+- **文本视图卡片格式**：首行 chip 显示 `文本视图 · L1-1`，footer 只写类型「文本视图」，不重复行号；批注消息正文不变
+- **文案口径收口**（Claw 复测）：413 提示改「超过 10MB 的文件不生成文本视图」；chip 区间始终输出 `L{from}-{to}`（首末同行也显示 `L1-1`）；截断 footer 统一「（源文档更长）」
+
+### 验证记录
+
+- `npm run verify`：契约 **12/12**、Host **107/107**、client **52/52**、**EXIT=0**
+- 真 CLI 实测：`S2样本.docx` `/markdown` 200、`source=markitdown`；清缓存首次 **3.87 s**（机器闲时；早前一轮 8.86 s），二次打开 **6 ms** 命中缓存；xlsx 仍走 DOM 表格
+- 产物：`lib/index.js` **104,071 B** SHA256 `095D2AF1A12984605B264400A093D87B51F41E82D113F6BB231FF87A78C94DA4`；`lib/client.js` **146,392 B** SHA256 `28819049977827178B5BFF00F730F493A7C3FBC9AE7B3A8E027B18B612BED4F1`
+- Host 回归 103→107：PDF 文本视图屏蔽、11 MB 输入 413、`.msg` 415
+- 真机渲染与 V-25 / V-26 / V-27：Claw 首轮主链路通过并报 3 处问题（PDF 未关文本视图、常量口径、截断无「加载全部」），修复后待复测重拍
+
+### 已知限制
+
+- 0.4.0 不做常驻 helper（按需 + sha256 缓存 + 转换中态）；同进程 83–611 ms 的收益留 0.4.1
+- `.msg`、`.doc` / `.ppt` 旧格式转换、PDF 文本视图均留后续版本；扫描版 PDF 走 `BAD_OUTPUT`
+- 源文档很长时文本视图只到 5,000 行，行号指转换后的 Markdown 行，不是原文档段落号
+
 ## [0.3.0] - 2026-11-28
 
 在 v0.2.0 基线上解决两件影响体感的事：页图放大后糊、视频/音频没法看。
